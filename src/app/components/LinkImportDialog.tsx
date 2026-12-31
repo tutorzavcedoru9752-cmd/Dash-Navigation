@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Check, CircleHelp, Download, Loader2, Plus, X } from 'lucide-react';
 import { LangContext, ThemeContext } from '../App';
+import { trackAnalytics } from '../lib/analytics';
 import { MAX_BOOKMARK_FILE_BYTES, MAX_BOOKMARKS, parseBookmarkHtml, type BrowserBookmark } from '../lib/bookmarks';
 
 type Props = {
@@ -17,7 +18,8 @@ type Props = {
   uploadCaptionClass: string;
   onClose: () => void;
   onReadShareCode: (code: string) => Promise<boolean>;
-  onReadBookmarks: (rows: BrowserBookmark[], fileName: string) => void;
+  onReadBookmarks: (rows: BrowserBookmark[], fileName: string) => number;
+  analyticsFlowId?: string;
   onImport: (keepOpen: boolean) => Promise<boolean>;
   selectedCount: number;
   children: ReactNode;
@@ -85,8 +87,16 @@ export default function LinkImportDialog(props: Props) {
   const chooseFile = (next?: File) => {
     if (!next || busy) return;
     setError('');
-    if (!/\.html?$/i.test(next.name)) { setError(zh ? '请选择 HTML 书签文件。' : 'Choose an HTML bookmarks file.'); return; }
-    if (next.size > MAX_BOOKMARK_FILE_BYTES) { setError(zh ? '文件不能超过 5 MB。' : 'File limit is 5 MB.'); return; }
+    const invalidType = !/\.html?$/i.test(next.name);
+    if (invalidType || next.size > MAX_BOOKMARK_FILE_BYTES) {
+      const context = { source: 'bookmarks' as const, flowId: props.analyticsFlowId };
+      trackAnalytics('import_parse_submit', context);
+      trackAnalytics('import_parse_result', { ...context, status: 'failure', reason: invalidType ? 'invalid_file' : 'file_limit' });
+      setError(invalidType
+        ? (zh ? '请选择 HTML 书签文件。' : 'Choose an HTML bookmarks file.')
+        : (zh ? '文件不能超过 5 MB。' : 'File limit is 5 MB.'));
+      return;
+    }
     setFile(next);
     setShareCode('');
   };
@@ -96,16 +106,19 @@ export default function LinkImportDialog(props: Props) {
     operation.current = true;
     setBusy(true);
     setError('');
+    const bookmarkContext = { source: 'bookmarks' as const, flowId: props.analyticsFlowId };
     try {
       if (source) {
         if (await props.onImport(source === 'bookmarks')) {
           if (mounted.current && source === 'bookmarks') setCompletedBatch(true);
         }
       } else if (file) {
+        trackAnalytics('import_parse_submit', bookmarkContext);
         const result = parseBookmarkHtml(await file.text());
         if (!mounted.current) return;
         if (!result.bookmarks.length) throw new Error('EMPTY_BOOKMARKS');
-        props.onReadBookmarks(result.bookmarks, file.name);
+        const count = props.onReadBookmarks(result.bookmarks, file.name);
+        trackAnalytics('import_parse_result', { ...bookmarkContext, status: 'success', count });
         setSource('bookmarks');
       } else if (shareCode.trim()) {
         const found = await props.onReadShareCode(shareCode.trim());
@@ -116,6 +129,10 @@ export default function LinkImportDialog(props: Props) {
     } catch (cause) {
       if (!mounted.current) return;
       const message = cause instanceof Error ? cause.message : '';
+      if (!source && file) {
+        const reason = message === 'TOO_MANY_BOOKMARKS' ? 'file_limit' : message === 'EMPTY_BOOKMARKS' ? 'empty_file' : 'unknown';
+        trackAnalytics('import_parse_result', { ...bookmarkContext, status: 'failure', reason });
+      }
       setError(message === 'TOO_MANY_BOOKMARKS'
         ? (zh ? `最多解析 ${MAX_BOOKMARKS} 个书签，请分文件导入。` : `Up to ${MAX_BOOKMARKS} bookmarks per file.`)
         : message === 'EMPTY_BOOKMARKS'

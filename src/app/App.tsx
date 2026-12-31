@@ -10,6 +10,7 @@ import { NavigationSkeleton } from './components/NavigationSkeleton';
 import { OnboardingContext, OnboardingProvider } from './components/OnboardingTour';
 import { markOnboardingPending } from './lib/onboarding';
 import { supabase } from './lib/supabase';
+import { analyticsAuthEntry, analyticsFailure, analyticsPageSource, newAnalyticsFlow, setAnalyticsAuthEntry, trackAnalytics } from './lib/analytics';
 import { getTurnstileToken } from './lib/turnstile';
 import { NavigationDataProvider } from './hooks/useCategories';
 import { readUiDraft, UI_DRAFT_SCOPES } from './lib/uiDrafts';
@@ -383,6 +384,7 @@ const INFO_PAGES: Record<InfoPageKey, Record<Lang, { title: string; body: string
       body: [
         'Dash keeps your navigation categories, links, profile, avatar and wallpaper settings inside your authenticated account.',
         'We use Supabase services to store account data and provide login, sharing and membership verification. We do not sell personal data.',
+        'To improve Dash, we measure page visits, navigation and setup outcomes. Analytics uses a random browser identifier and associates it with your Dash account after you sign in. We collect event types, outcomes and counts. Website addresses, search terms and bookmark contents stay in their original features. Dash honours Global Privacy Control and Do Not Track for analytics.',
       ],
     },
     zh: {
@@ -390,6 +392,7 @@ const INFO_PAGES: Record<InfoPageKey, Record<Lang, { title: string; body: string
       body: [
         'Dash 会把你的导航分类、网址、个人资料、头像和壁纸设置保存到你的登录账号中。',
         '我们使用 Supabase 提供登录、分享和会员核验等服务，不会出售你的个人数据。',
+        '为改善 Dash，我们统计页面访问、网址导航及设置结果。统计使用随机浏览器标识，登录后的事件会关联到你的 Dash 账号。统计记录操作类型、结果和数量，网址、搜索词和书签内容留在原功能中。浏览器启用全局隐私控制或禁止跟踪信号时，Dash 会停止这项统计。',
       ],
     },
   },
@@ -916,7 +919,10 @@ function NavBar() {
                     type="button"
                     onClick={() => {
                       setAccountOpen(false);
-                      if (isPreview) navigate('/login');
+                      if (isPreview) {
+                        setAnalyticsAuthEntry('account');
+                        navigate('/login');
+                      }
                       else void supabase.auth.signOut();
                     }}
                     className={`flex h-10 w-full items-center gap-2 rounded-lg px-3 text-left text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 ${accountMenuItemClass}`}
@@ -1353,6 +1359,8 @@ function AuthScreen({ notice }: { notice?: string }) {
   const { lang } = useContext(LangContext);
   const t = AUTH_LABELS[lang];
   const [mode, setMode] = useState<AuthMode>('sign-in');
+  const [authEntry] = useState(analyticsAuthEntry);
+  const authFlow = useRef<string | undefined>(undefined);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [verificationCode, setVerificationCode] = useState('');
@@ -1406,13 +1414,25 @@ function AuthScreen({ notice }: { notice?: string }) {
     setSubmitting(true);
     setMessage('');
     setError('');
+    const source = mode === 'sign-in' ? 'sign_in' : mode === 'sign-up' ? 'sign_up' : mode === 'verify-sign-up' ? 'verify_sign_up' : null;
+    if (source) {
+      authFlow.current ??= newAnalyticsFlow();
+      trackAnalytics('auth_submit', { entry: authEntry, source, flowId: authFlow.current });
+    }
+    const trackAuthResult = (error: unknown) => {
+      if (!source) return;
+      const context = { entry: authEntry, source, flowId: authFlow.current };
+      trackAnalytics('auth_result', error ? { ...context, status: 'failure', reason: analyticsFailure(error) } : { ...context, status: 'success' });
+    };
 
     try {
     const captchaToken = mode === 'verify-sign-up' ? undefined : await getTurnstileToken(`auth_${mode.replaceAll('-', '_')}`);
 
     if (mode === 'sign-in') {
       const { error: authError } = await supabase.auth.signInWithPassword({ email, password, options: captchaToken ? { captchaToken } : undefined });
+      trackAuthResult(authError);
       if (authError) setError(authError.message);
+      else setAnalyticsAuthEntry('direct');
     }
 
     if (mode === 'sign-up') {
@@ -1425,10 +1445,15 @@ function AuthScreen({ notice }: { notice?: string }) {
         },
       });
 
+      trackAuthResult(authError);
       if (authError) {
         setError(authError.message);
       } else {
         if (data.user) markOnboardingPending(data.user.id);
+        if (data.session) {
+          trackAnalytics('signup_complete', { entry: authEntry, flowId: authFlow.current });
+          setAnalyticsAuthEntry('direct');
+        }
         startResendCooldown();
         setMode('verify-sign-up');
         setMessage(t.success);
@@ -1442,9 +1467,12 @@ function AuthScreen({ notice }: { notice?: string }) {
         type: 'email',
       });
 
+      trackAuthResult(verifyError);
       if (verifyError) {
         setError(verifyError.message);
       } else {
+        trackAnalytics('signup_complete', { entry: authEntry, flowId: authFlow.current });
+        setAnalyticsAuthEntry('direct');
         setMode('sign-in');
         setPassword('');
         setVerificationCode('');
@@ -1466,6 +1494,7 @@ function AuthScreen({ notice }: { notice?: string }) {
     }
 
     } catch (captchaError) {
+      trackAuthResult(captchaError);
       setError(captchaError instanceof Error ? captchaError.message : String(captchaError));
     } finally {
       setSubmitting(false);
@@ -1898,6 +1927,11 @@ function PreviewLoginDialog({ action, onClose }: { action: PreviewLoginAction | 
   const { lang } = useContext(LangContext);
   const { isDark } = useContext(ThemeContext);
   const { settings } = useContext(WallpaperContext);
+  const previousAction = useRef<PreviewLoginAction | null>(null);
+  useEffect(() => {
+    if (action && previousAction.current !== action) trackAnalytics('auth_prompt_view', { entry: action });
+    previousAction.current = action;
+  }, [action]);
   if (!action) return null;
 
   const activeWallpaper = getWallpaperById(settings.wallpaperId);
@@ -1945,7 +1979,12 @@ function PreviewLoginDialog({ action, onClose }: { action: PreviewLoginAction | 
         </div>
         <div className="mt-6 flex justify-end gap-3">
           <button type="button" onClick={onClose} className={`flex items-center gap-2 rounded-lg px-6 py-2 text-sm font-medium transition-colors ${useDarkSurface ? 'text-white/85 hover:bg-white/10' : 'text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-zinc-700'}`}><X className="h-4 w-4" />{copy.cancel}</button>
-          <button type="button" onClick={() => { onClose(); navigate('/login'); }} className="flex items-center gap-2 rounded-lg bg-gray-900 px-6 py-2 text-sm font-medium text-white transition hover:bg-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300 dark:bg-blue-950 dark:hover:bg-blue-900 dark:focus-visible:ring-blue-700"><Lock className="h-4 w-4" />{copy.login}</button>
+          <button type="button" onClick={() => {
+            setAnalyticsAuthEntry(action);
+            trackAnalytics('auth_prompt_continue', { entry: action });
+            onClose();
+            navigate('/login');
+          }} className="flex items-center gap-2 rounded-lg bg-gray-900 px-6 py-2 text-sm font-medium text-white transition hover:bg-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300 dark:bg-blue-950 dark:hover:bg-blue-900 dark:focus-visible:ring-blue-700"><Lock className="h-4 w-4" />{copy.login}</button>
         </div>
       </section>
     </div>
@@ -1953,6 +1992,21 @@ function PreviewLoginDialog({ action, onClose }: { action: PreviewLoginAction | 
 }
 
 // ─── App ──────────────────────────────────────────────────────────────────────
+
+function NavigationPageAnalytics() {
+  const { key, pathname } = useLocation();
+  const previousLocation = useRef<string | null>(null);
+  const hasViewedPage = useRef(false);
+  useEffect(() => {
+    if (previousLocation.current === key) return;
+    previousLocation.current = key;
+    const page = pathname.replace(/\/+$/, '');
+    if (page !== '' && page !== '/categories') return;
+    trackAnalytics('page_view', { source: hasViewedPage.current ? 'internal' : analyticsPageSource() });
+    hasViewedPage.current = true;
+  }, [key, pathname]);
+  return null;
+}
 
 export default function App() {
   const [lang, setLangState] = useState<Lang>(() => {
@@ -2424,6 +2478,7 @@ export default function App() {
                   )} />
                 </Routes>
               )}
+              {!authLoading && !passwordRecovery && <NavigationPageAnalytics />}
               {!isPreview && <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />}
               <PreviewLoginDialog action={previewLoginAction} onClose={() => setPreviewLoginAction(null)} />
             </WallpaperContext.Provider>

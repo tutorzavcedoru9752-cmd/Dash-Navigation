@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback, useContext } from 'react';
 import { Link as RouterLink } from 'react-router';
 import { Search, Sun, BookOpen, Sparkles, PlayCircle, Library, GraduationCap, Microscope, BrainCircuit, Rocket, MessageSquare, Bookmark, Video, Cloud, CloudRain, CloudSnow, Wind, Link, Code, Terminal, Database, Settings, Globe, Palette, Music, Camera, Gamepad2, UtensilsCrossed, Coffee, ShoppingCart, Plane, Car, Dumbbell, ChevronDown, ChevronUp, X, MapPin, ExternalLink, Mail } from 'lucide-react';
-import { useCategories } from '../hooks/useCategories';
+import { getLinkAnalyticsSource, useCategories } from '../hooks/useCategories';
+import { newAnalyticsFlow, trackAnalytics } from '../lib/analytics';
 import { NavigationSkeleton } from './NavigationSkeleton';
 import { LangContext, ThemeContext, WallpaperContext } from '../App';
 import { motion } from 'motion/react';
@@ -484,6 +485,37 @@ export default function Home() {
       )
     : [];
 
+  const resultCount = filteredSites.length;
+  const lastSearch = useRef<{ query: string; count: number; flowId?: string } | null>(null);
+  const recordSiteSearch = useCallback(() => {
+    const query = siteSearchQuery.trim();
+    if (!query) return undefined;
+    const previous = lastSearch.current;
+    if (previous?.query === query && previous.count === resultCount) return previous.flowId;
+    const flowId = newAnalyticsFlow();
+    lastSearch.current = { query, count: resultCount, flowId };
+    trackAnalytics('site_search_result', { count: resultCount, flowId });
+    return flowId;
+  }, [siteSearchQuery, resultCount]);
+
+  useEffect(() => {
+    if (!siteSearchOpen || !siteSearchQuery.trim()) {
+      lastSearch.current = null;
+      return;
+    }
+    if (loading) return;
+    const timer = window.setTimeout(recordSiteSearch, 450);
+    return () => window.clearTimeout(timer);
+  }, [siteSearchOpen, siteSearchQuery, loading, recordSiteSearch]);
+
+  const openSiteSearchResult = (id: string, close = true) => {
+    trackAnalytics('link_open', { entry: 'site_search', source: getLinkAnalyticsSource(id), flowId: recordSiteSearch() });
+    if (close) {
+      setSiteSearchOpen(false);
+      setSiteSearchQuery('');
+    }
+  };
+
   const scrollToSite = useCallback((siteId: string, categoryId: string) => {
     setSiteSearchOpen(false);
     setSiteSearchQuery('');
@@ -557,6 +589,7 @@ export default function Home() {
           ? `https://www.baidu.com/s?wd=${encodeURIComponent(searchQuery)}`
           : `https://www.bing.com/search?q=${encodeURIComponent(searchQuery)}`;
       window.open(url, '_blank');
+      trackAnalytics('web_search_submit', { source: searchEngine });
     }
   };
 
@@ -922,6 +955,10 @@ export default function Home() {
                         href={item.url}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={() => trackAnalytics('link_open', { entry: 'home_card', source: getLinkAnalyticsSource(item.id) })}
+                        onAuxClick={event => {
+                          if (event.button === 1) trackAnalytics('link_open', { entry: 'home_card', source: getLinkAnalyticsSource(item.id) });
+                        }}
                         onPointerEnter={() => preconnectTo(item.url)}
                         onFocus={() => preconnectTo(item.url)}
                         onTouchStart={() => preconnectTo(item.url)}
@@ -1120,7 +1157,8 @@ export default function Home() {
                             onPointerEnter={() => preconnectTo(site.url)}
                             onFocus={() => preconnectTo(site.url)}
                             onTouchStart={() => preconnectTo(site.url)}
-                            onClick={(e) => { e.stopPropagation(); setSiteSearchOpen(false); setSiteSearchQuery(''); }}
+                            onClick={(e) => { e.stopPropagation(); openSiteSearchResult(site.id); }}
+                            onAuxClick={e => { if (e.button === 1) openSiteSearchResult(site.id, false); }}
                             className={`rounded-lg p-1.5 transition-colors ${siteSearchFaintTextClass} ${siteSearchHoverClass}`}
                             title={lang === 'en' ? 'Open site' : '打开网站'}
                           >
@@ -1136,7 +1174,8 @@ export default function Home() {
                           onPointerEnter={() => preconnectTo(site.url)}
                           onFocus={() => preconnectTo(site.url)}
                           onTouchStart={() => preconnectTo(site.url)}
-                          onClick={() => { setSiteSearchOpen(false); setSiteSearchQuery(''); }}
+                          onClick={() => openSiteSearchResult(site.id)}
+                          onAuxClick={e => { if (e.button === 1) openSiteSearchResult(site.id, false); }}
                           className="absolute inset-0"
                           aria-label={lang === 'en' ? `Open ${site.name}` : `打开 ${site.name}`}
                         />

@@ -2,6 +2,7 @@ import { createContext, createElement, useState, useEffect, useCallback, useCont
 import { projectId, publicAnonKey } from '/utils/supabase/info';
 import { getPreviewSupabase, supabase } from '../lib/supabase';
 import { getTurnstileToken } from '../lib/turnstile';
+import { analyticsFailure, type FailureReason } from '../lib/analytics';
 import { PREVIEW_CATEGORIES, PreviewContext } from '../preview';
 import { deleteNavigationCache, NAVIGATION_CACHE_TTL_MS, readNavigationCache, writeNavigationCache } from '../lib/navigationCache';
 
@@ -102,6 +103,14 @@ const LEGACY_SEED_CATEGORY_IDS = ['ai-tools', 'design', 'productivity'];
 const LEGACY_SEED_LINK_IDS = ['chatgpt', 'perplexity', 'claude', 'figma', 'dribbble', 'unsplash', 'notion', 'github', 'google-drive'];
 const DEFAULT_SEED_CATEGORY_IDS = ['ai-tools', 'entertainment', 'email'];
 const DEFAULT_SEED_LINK_IDS = ['chat-gpt', 'doubao', 'deepseek', 'xiaohongshu', 'zhihu', 'bilibili', 'qq-mail', '163-mail', 'gmail'];
+
+export function getLinkAnalyticsSource(id: string) {
+  if (id.startsWith('preview-')) return 'example';
+  if (DEFAULT_SEED_LINK_IDS.includes(id) || LEGACY_SEED_LINK_IDS.includes(id)) return 'default';
+  if (id.startsWith('manual-')) return 'manual';
+  if (id.startsWith('imported-')) return 'imported';
+  return 'unclassified';
+}
 
 const getCurrentUserId = async () => {
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
@@ -447,10 +456,10 @@ function useCategoriesState() {
     return true;
   };
 
-  const addItem = async (categoryId: string, item: Omit<LinkItem, 'id'>) => {
+  const addItem = async (categoryId: string, item: Omit<LinkItem, 'id'>, reportFailure?: (reason: FailureReason) => void) => {
     if (blockPreviewWrite()) return false;
     const previousCategories = categoriesRef.current;
-    const linkId = createId();
+    const linkId = 'manual-' + createId();
     const nextOrder = nextLinkOrder(previousCategories.find(category => category.id === categoryId)?.items ?? []);
     replaceCategories(previousCategories.map((category) => category.id === categoryId
       ? { ...category, items: [...category.items, { ...item, id: linkId, order: nextOrder }] }
@@ -474,6 +483,7 @@ function useCategoriesState() {
       return true;
     } catch (err) {
       replaceCategories(previousCategories);
+      reportFailure?.(analyticsFailure(err));
       console.error('Error adding item:', err);
       setError(quotaErrorMessage(err instanceof Error ? err.message : String(err)));
       return false;
@@ -811,7 +821,7 @@ function useCategoriesState() {
     }
   };
 
-  const getShare = async (code: string): Promise<NavShare | null> => {
+  const getShare = async (code: string, reportFailure?: (reason: FailureReason) => void): Promise<NavShare | null> => {
     try {
       const normalizedCode = normalizeShareCode(code);
       if (!normalizedCode) throw new Error('Enter a share code.');
@@ -851,6 +861,7 @@ function useCategoriesState() {
         sharerAvatarUrl: row.sharer_avatar_url || firstSharedLink?.shareAuthorAvatarUrl || undefined,
       };
     } catch (err) {
+      reportFailure?.(analyticsFailure(err));
       console.error('Error loading share code:', err);
       setError(err instanceof Error ? err.message : String(err));
       return null;
@@ -894,7 +905,7 @@ function useCategoriesState() {
     }
   };
 
-  const importLinkGroups = async (groups: LinkImportGroup[]) => {
+  const importLinkGroups = async (groups: LinkImportGroup[], reportFailure?: (reason: FailureReason) => void) => {
     if (blockPreviewWrite()) return false;
     try {
       const userId = await getCurrentUserId();
@@ -906,7 +917,7 @@ function useCategoriesState() {
         const nextOrder = orders.get(categoryId)!;
         orders.set(categoryId, nextOrder + 1);
         return {
-          id: createId(),
+          id: 'imported-' + createId(),
           category_id: categoryId,
           name: item.name,
           url: item.url,
@@ -935,13 +946,15 @@ function useCategoriesState() {
         : category));
       return true;
     } catch (err) {
+      reportFailure?.(analyticsFailure(err));
       console.error('Error importing shared links:', err);
       setError(quotaErrorMessage(err instanceof Error ? err.message : String(err)));
       return false;
     }
   };
 
-  const importSharedLinks = (categoryId: string, links: LinkItem[]) => importLinkGroups([{categoryId, links}]);
+  const importSharedLinks = (categoryId: string, links: LinkItem[], reportFailure?: (reason: FailureReason) => void) =>
+    importLinkGroups([{ categoryId, links }], reportFailure);
 
   const migrateFavicons = async () => {
     if (blockPreviewWrite()) return;

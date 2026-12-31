@@ -11,6 +11,7 @@ import { readUiDraft, removeUiDraft, UI_DRAFT_SCOPES, writeUiDraft } from '../li
 import LinkImportDialog from './LinkImportDialog';
 import { MAX_BOOKMARK_IMPORT, bookmarkUrlKey, resolveBookmarkFavicons, type BrowserBookmark } from '../lib/bookmarks';
 import { NavigationSkeleton } from './NavigationSkeleton';
+import { newAnalyticsFlow, trackAnalytics, type FailureReason } from '../lib/analytics';
 import { CircleAlert, GripVertical, ListChecks, Search } from 'lucide-react';
 
 const ui = {
@@ -431,6 +432,8 @@ export default function Categories() {
   const [shareResult, setShareResult] = useState<{ code: string; expiresAt: string; sharerName: string; sharerAvatarUrl?: string } | null>(null);
   const [isGeneratingShare, setIsGeneratingShare] = useState(false);
   const [isChoosingImport, setIsChoosingImport] = useState(false);
+  const importFlow = useRef<string | undefined>(undefined);
+  const addFlow = useRef<string | undefined>(undefined);
   const [loadedShare, setLoadedShare] = useState<NavShare | null>(null);
   const [importSelectedIds, setImportSelectedIds] = useState<Set<string>>(new Set());
   const [importTargetMode, setImportTargetMode] = useState<'existing' | 'new'>('existing');
@@ -750,10 +753,19 @@ export default function Categories() {
   }, []);
 
   const handleAddItem = async () => {
-    if (isPreview) { requestLogin('save'); return; }
+    const flowId = addFlow.current;
+    trackAnalytics('link_add_submit', { flowId });
+    if (isPreview) {
+      trackAnalytics('link_add_result', { flowId, status: 'failure', reason: 'sign_in_required' });
+      requestLogin('save');
+      return;
+    }
     const targetCategoryId = formData.categoryId || selectedCategoryId;
     const targetCategory = categories.find((category) => category.id === targetCategoryId);
-    if (!formData.name || !formData.url || !targetCategory) return;
+    if (!formData.name || !formData.url || !targetCategory) {
+      trackAnalytics('link_add_result', { flowId, status: 'failure', reason: targetCategory ? 'validation' : 'missing_category' });
+      return;
+    }
     const iconOptions = [
       'book', 'school', 'biotech', 'psychology', 'relax', 'robot_2',
       'quiz', 'style', 'movie', 'link', 'code', 'terminal', 'cloud',
@@ -764,13 +776,15 @@ export default function Categories() {
     const randomIcon = iconOptions[Math.floor(Math.random() * iconOptions.length)];
     startToast(t.toastSaving);
     const faviconUrl = await fetchFaviconData(formData.url);
+    let failureReason: FailureReason = hasReachedLinkLimit ? 'quota' : 'unknown';
     const added = await addItem(targetCategoryId, {
       name: formData.name,
       url: formData.url,
       description: formData.description,
       icon: randomIcon,
       faviconUrl,
-    });
+    }, reason => { failureReason = reason; });
+    trackAnalytics('link_add_result', added ? { flowId, status: 'success' } : { flowId, status: 'failure', reason: failureReason });
     if (!added) {
       finishToast(hasReachedLinkLimit ? '免费用户最多可保存 30 个网站，请升级会员后继续添加。' : (error ?? t.toastUpdated), 'error');
       if (hasReachedLinkLimit) openUpgradeDialog();
@@ -839,6 +853,8 @@ export default function Categories() {
       openUpgradeDialog();
       return;
     }
+    addFlow.current = newAnalyticsFlow();
+    trackAnalytics('link_add_open', { flowId: addFlow.current });
     setIsAddingNew(true);
     setEditingItem(null);
     setFormData({ name: '', url: '', description: '', categoryId: selectedCategoryId });
@@ -983,6 +999,8 @@ export default function Categories() {
   };
 
   const openImportModal = () => {
+    importFlow.current = newAnalyticsFlow();
+    trackAnalytics('import_open', { flowId: importFlow.current });
     setToast(null);
     setLoadedShare(null);
     setImportSelectedIds(new Set());
@@ -1003,8 +1021,12 @@ export default function Categories() {
   };
 
   const handleLoadShareCode = async (code: string) => {
-    const share = await getShare(code);
+    const context = { source: 'share_code' as const, flowId: importFlow.current };
+    trackAnalytics('import_parse_submit', context);
+    let failureReason: FailureReason = 'share_unavailable';
+    const share = await getShare(code, reason => { failureReason = reason; });
     if (!share) {
+      trackAnalytics('import_parse_result', { ...context, status: 'failure', reason: failureReason });
       return false;
     }
 
@@ -1019,6 +1041,7 @@ export default function Categories() {
       seenShareUrls.add(key);
       return true;
     });
+    trackAnalytics('import_parse_result', { ...context, status: 'success', count: uniqueLinks.length });
     const dedupedShare = { ...share, links: uniqueLinks };
 
     setLoadedShare(dedupedShare);
@@ -1045,12 +1068,23 @@ export default function Categories() {
     setImportSelectedIds(new Set(links.length <= MAX_BOOKMARK_IMPORT ? links.map(item => item.id) : []));
     setImportPage(0);
     setImportFilter('');
+    return links.length;
   };
 
   const handleImportSharedLinks = async (keepOpen: boolean) => {
-    if (isPreview) { requestLogin('import'); return false; }
-    if (!loadedShare || importSelectedIds.size === 0 || summary.loading) return false;
+    const source = keepOpen ? 'bookmarks' : 'share_code';
+    const context = { source, flowId: importFlow.current } as const;
+    trackAnalytics('import_submit', { ...context, count: importSelectedIds.size });
+    const reportFailure = (reason: FailureReason) => {
+      trackAnalytics('import_result', { ...context, status: 'failure', reason, count: 0 });
+    };
+    if (isPreview) { reportFailure('sign_in_required'); requestLogin('import'); return false; }
+    if (!loadedShare || importSelectedIds.size === 0 || summary.loading) {
+      reportFailure(summary.loading ? 'busy' : 'validation');
+      return false;
+    }
     if (importSelectedIds.size > MAX_BOOKMARK_IMPORT) {
+      reportFailure('file_limit');
       finishToast(lang === 'zh' ? `每批最多导入 ${MAX_BOOKMARK_IMPORT} 个网址，请减少选择。` : `Select up to ${MAX_BOOKMARK_IMPORT} sites per batch.`, 'error');
       return false;
     }
@@ -1066,6 +1100,7 @@ export default function Categories() {
         order: categories.length,
       });
       if (!created) {
+        reportFailure(hasReachedCategoryLimit ? 'quota' : 'not_confirmed');
         if (hasReachedCategoryLimit) openUpgradeDialog();
         return false;
       }
@@ -1089,19 +1124,23 @@ export default function Categories() {
     });
 
     if (links.length === 0) {
+      reportFailure(duplicateCount > 0 ? 'duplicate' : 'validation');
       finishToast(duplicateCount > 0 ? t.toastDuplicatesRemoved(duplicateCount) : t.selectAtLeastOne, 'error');
       return false;
     }
 
     if (!targetCategoryId) {
+      reportFailure('missing_category');
       finishToast(lang === 'zh' ? '请选择目标分类。' : 'Choose a target category.', 'error');
       return false;
     }
 
     startToast(t.toastSaving);
     const linksToImport = keepOpen ? await resolveBookmarkFavicons(links, fetchFaviconData) : links;
-    const imported = await importSharedLinks(targetCategoryId, linksToImport);
+    let failureReason: FailureReason = hasReachedLinkLimit ? 'quota' : 'not_confirmed';
+    const imported = await importSharedLinks(targetCategoryId, linksToImport, reason => { failureReason = reason; });
     if (imported) {
+      trackAnalytics('import_result', { ...context, status: 'success', count: links.length });
       setSelectedCategoryId(targetCategoryId);
       if (keepOpen) {
         const processed = new Set(importSelectedIds);
@@ -1113,6 +1152,7 @@ export default function Categories() {
       finishToast(lang === 'zh' ? `导入成功，已保存 ${links.length} 个网址。` : `${links.length} sites imported successfully.`);
       return true;
     }
+    reportFailure(failureReason);
     await refreshCategories();
     finishToast(lang === 'zh' ? '未能确认导入结果，已重新同步数据。请检查网络及会员额度后重试。' : 'Could not confirm the import. Data has been re-synced; check your connection and account limits, then retry.', 'error');
     if (hasReachedLinkLimit) openUpgradeDialog();
@@ -1840,6 +1880,12 @@ export default function Categories() {
                   type="url"
                   value={formData.url}
                   onChange={(e) => setFormData({ ...formData, url: e.target.value })}
+                  onInvalid={() => {
+                    if (editingItem) return;
+                    const flowId = addFlow.current;
+                    trackAnalytics('link_add_submit', { flowId });
+                    trackAnalytics('link_add_result', { flowId, status: 'failure', reason: 'validation' });
+                  }}
                   placeholder="https://example.com"
                 />
               </div>
@@ -1991,6 +2037,7 @@ export default function Categories() {
       uploadIconClass={addActionIconClass}
       uploadCaptionClass={cardSecondaryTextClass}
       onClose={() => setIsChoosingImport(false)}
+      analyticsFlowId={importFlow.current}
       onReadShareCode={handleLoadShareCode}
       onReadBookmarks={handleReadBookmarks}
       onImport={handleImportSharedLinks}
