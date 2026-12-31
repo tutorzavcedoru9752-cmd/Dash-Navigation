@@ -385,6 +385,7 @@ const INFO_PAGES: Record<InfoPageKey, Record<Lang, { title: string; body: string
         'Dash keeps your navigation categories, links, profile, avatar and wallpaper settings inside your authenticated account.',
         'We use Supabase services to store account data and provide login, sharing and membership verification. We do not sell personal data.',
         'To improve Dash, we measure page visits, navigation and setup outcomes. Analytics uses a random browser identifier and associates it with your Dash account after you sign in. We collect event types, outcomes and counts. Website addresses, search terms and bookmark contents stay in their original features. Dash honours Global Privacy Control and Do Not Track for analytics.',
+        'Dash also uses Vercel Web Analytics for aggregate traffic, such as page views and traffic sources. Dash sends page paths without query parameters or fragments to Vercel Web Analytics.',
       ],
     },
     zh: {
@@ -393,6 +394,7 @@ const INFO_PAGES: Record<InfoPageKey, Record<Lang, { title: string; body: string
         'Dash 会把你的导航分类、网址、个人资料、头像和壁纸设置保存到你的登录账号中。',
         '我们使用 Supabase 提供登录、分享和会员核验等服务，不会出售你的个人数据。',
         '为改善 Dash，我们统计页面访问、网址导航及设置结果。统计使用随机浏览器标识，登录后的事件会关联到你的 Dash 账号。统计记录操作类型、结果和数量，网址、搜索词和书签内容留在原功能中。浏览器启用全局隐私控制或禁止跟踪信号时，Dash 会停止这项统计。',
+        'Dash 还使用 Vercel Web Analytics 统计页面访问量和流量来源等汇总数据，发送页面路径时会去掉查询参数和页面锚点。',
       ],
     },
   },

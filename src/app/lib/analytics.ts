@@ -106,9 +106,14 @@ export function analyticsFailure(error: unknown): FailureReason {
   return 'unknown';
 }
 
+export function isDashAnalyticsEnabled() {
+  return import.meta.env.PROD && LIVE_HOSTS.includes(location.hostname)
+    && navigator.doNotTrack !== '1'
+    && !(navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl;
+}
+
 export function trackAnalytics<Name extends keyof Events>(event: Name, data: Events[Name]) {
-  if (!import.meta.env.PROD || !LIVE_HOSTS.includes(location.hostname)) return;
-  if (navigator.doNotTrack === '1' || (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl) return;
+  if (!isDashAnalyticsEnabled()) return;
   const id = browserId();
   if (!id) return;
 
